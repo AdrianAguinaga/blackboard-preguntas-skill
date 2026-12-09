@@ -1,21 +1,24 @@
-"""Valida la estructura de preguntas MC/TF para la carga por TXT en Blackboard."""
+"""Valida la estructura de preguntas MC/TF/MAT/ESS para la carga por TXT en Blackboard."""
 
+import argparse
 import collections
 import sys
 from pathlib import Path
 
 
-def validar(path: Path) -> int:
+def validar(path: Path, *, trayecto: bool = False) -> int:
     raw = path.read_text(encoding="utf-8")
     errors = []
     if raw.startswith("\ufeff"):
         errors.append("Guardar UTF-8 sin BOM")
         raw = raw[1:]
-    positions = collections.Counter()
+    positions = collections.defaultdict(collections.Counter)
     types = collections.Counter()
     stems = {}
     longest_correct = 0
     lines = raw.splitlines()
+    valid_mc_fields = (8,) if trayecto else (8, 10)
+    required_options = "3" if trayecto else "3 o 4"
 
     for number, line in enumerate(lines, 1):
         fields = line.split("\t")
@@ -31,23 +34,33 @@ def validar(path: Path) -> int:
             else:
                 stems[stem] = number
         if kind == "MC":
-            if len(fields) != 10:
-                errors.append(f"Línea {number}: MC requiere 10 campos; hay {len(fields)}")
+            if len(fields) not in valid_mc_fields:
+                errors.append(
+                    f"Línea {number}: MC requiere {required_options} opciones "
+                    f"con una etiqueta cada una; hay {len(fields)} campos"
+                )
                 continue
             marks = fields[3::2]
             if marks.count("correct") != 1 or any(mark not in ("correct", "incorrect") for mark in marks):
-                errors.append(f"Línea {number}: MC requiere exactamente un 'correct' y tres 'incorrect'")
+                errors.append(f"Línea {number}: MC requiere exactamente un 'correct' y el resto 'incorrect'")
                 continue
             answers = fields[2::2]
-            if len(set(answer.casefold().strip() for answer in answers)) != 4:
+            option_count = len(answers)
+            if len({answer.casefold().strip() for answer in answers}) != option_count:
                 errors.append(f"Línea {number}: opciones duplicadas")
             index = marks.index("correct")
-            positions["ABCD"[index]] += 1
+            positions[option_count]["ABCD"[index]] += 1
             if len(answers[index]) == max(map(len, answers)):
                 longest_correct += 1
         elif kind == "TF":
             if len(fields) != 3 or fields[2] not in ("true", "false"):
                 errors.append(f"Línea {number}: TF requiere 3 campos y respuesta 'true' o 'false'")
+        elif kind == "MAT":
+            if len(fields) < 6 or len(fields) % 2:
+                errors.append(f"Línea {number}: MAT requiere al menos dos pares concepto-definición")
+        elif kind == "ESS":
+            if len(fields) not in (2, 3):
+                errors.append(f"Línea {number}: ESS requiere pregunta y, opcionalmente, respuesta modelo")
         else:
             errors.append(f"Línea {number}: tipo no admitido: {kind}")
 
@@ -56,8 +69,10 @@ def validar(path: Path) -> int:
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
-    print(f"Válido: {len(lines)} preguntas; MC={types['MC']}, TF={types['TF']}")
-    print("Correctas por posición:", ", ".join(f"{k}={positions[k]}" for k in "ABCD"))
+    print(f"Válido: {len(lines)} preguntas; MC={types['MC']}, TF={types['TF']}, MAT={types['MAT']}, ESS={types['ESS']}")
+    for option_count, counts in sorted(positions.items()):
+        distribution = ", ".join(f"{letter}={counts[letter]}" for letter in "ABCD"[:option_count])
+        print(f"Correctas por posición ({option_count} opciones): {distribution}")
     print(f"Correcta entre las opciones más largas: {longest_correct}/{types['MC']}")
     if len(lines) > 250:
         print("Aviso: Anthology recomienda lotes de hasta 250 preguntas")
@@ -65,9 +80,11 @@ def validar(path: Path) -> int:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Uso: python validar_txt.py archivo.txt")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archivo", type=Path, help="Archivo TXT con preguntas de Blackboard")
+    parser.add_argument("--trayecto", action="store_true", help="Exige tres opciones en cada pregunta MC")
+    args = parser.parse_args()
     try:
-        sys.exit(validar(Path(sys.argv[1])))
+        sys.exit(validar(args.archivo, trayecto=args.trayecto))
     except (OSError, UnicodeError) as exc:
         sys.exit(f"No se pudo leer el archivo: {exc}")
